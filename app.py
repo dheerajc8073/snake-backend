@@ -8,8 +8,9 @@ import tempfile
 import time
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from PIL import Image, UnidentifiedImageError
 
 DEFAULT_MODEL_PATH = "snake_model.pt"
@@ -71,7 +72,18 @@ def root():
 
 @app.get("/health")
 def health():
-    active_model = get_model()
+    try:
+        active_model = get_model()
+    except RuntimeError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "degraded",
+                "ready": False,
+                "classes": [],
+                "error": str(exc),
+            },
+        )
     names = getattr(active_model, "names", {})
     classes = list(names.values()) if isinstance(names, dict) else list(names)
     return {
@@ -99,11 +111,16 @@ def _scalar(value: Any) -> float:
     return float(value.item()) if hasattr(value, "item") else float(value)
 
 
-def run_detection(pil_image: Image.Image, active_model: Any | None = None) -> dict[str, Any]:
+def run_detection(
+    pil_image: Image.Image,
+    active_model: Any | None = None,
+    conf_threshold: float | None = None,
+) -> dict[str, Any]:
     """Run YOLO inference on a PIL image and return frontend-compatible detections."""
     active_model = active_model or get_model()
+    effective_conf = CONFIDENCE_THRESHOLD if conf_threshold is None else conf_threshold
     rgb_image = pil_image.convert("RGB")
-    results = active_model(rgb_image, conf=CONFIDENCE_THRESHOLD, verbose=False)
+    results = active_model(rgb_image, conf=effective_conf, verbose=False)
 
     detections = []
     snake_detected = False
@@ -156,7 +173,10 @@ def _decode_image(contents: bytes) -> Image.Image:
 
 
 @app.post("/detect/image")
-async def detect_image(file: UploadFile = File(...)):
+async def detect_image(
+    file: UploadFile = File(...),
+    conf: float | None = Query(default=None, ge=0.0, le=1.0),
+):
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Uploaded file must be an image")
 
@@ -171,14 +191,16 @@ async def detect_image(file: UploadFile = File(...)):
 
     pil_image = _decode_image(contents)
     try:
-        return await asyncio.to_thread(run_detection, pil_image)
+        return await asyncio.to_thread(run_detection, pil_image, conf_threshold=conf)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Detection failed: {exc}") from exc
 
 
-def _process_video_file(tmp_path: str, active_model: Any) -> dict[str, Any]:
+def _process_video_file(
+    tmp_path: str, active_model: Any, conf_threshold: float | None = None
+) -> dict[str, Any]:
     cv2 = importlib.import_module("cv2")
     cap = cv2.VideoCapture(tmp_path)
     try:
@@ -208,7 +230,9 @@ def _process_video_file(tmp_path: str, active_model: Any) -> dict[str, Any]:
 
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             pil_frame = Image.fromarray(frame_rgb)
-            detection = run_detection(pil_frame, active_model=active_model)
+            detection = run_detection(
+                pil_frame, active_model=active_model, conf_threshold=conf_threshold
+            )
             detections.append(
                 {
                     "frame": idx,
@@ -236,7 +260,10 @@ def _process_video_file(tmp_path: str, active_model: Any) -> dict[str, Any]:
 
 
 @app.post("/detect/video")
-async def detect_video(file: UploadFile = File(...)):
+async def detect_video(
+    file: UploadFile = File(...),
+    conf: float | None = Query(default=None, ge=0.0, le=1.0),
+):
     if not file.content_type or not file.content_type.startswith("video/"):
         raise HTTPException(status_code=400, detail="Uploaded file must be a video")
 
@@ -257,7 +284,7 @@ async def detect_video(file: UploadFile = File(...)):
             tmp_path = tmp.name
 
         active_model = get_model()
-        return await asyncio.to_thread(_process_video_file, tmp_path, active_model)
+        return await asyncio.to_thread(_process_video_file, tmp_path, active_model, conf)
     except HTTPException:
         raise
     except Exception as exc:

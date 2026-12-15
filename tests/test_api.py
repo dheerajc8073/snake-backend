@@ -152,3 +152,28 @@ def test_detect_video_cleans_up_temp_file_on_error_and_success():
     assert bad_cap.released is True
     assert len(created_paths) == 1
     assert not os.path.exists(created_paths[0])
+
+
+def test_health_returns_503_when_model_missing(monkeypatch):
+    backend_app.app.state.model = None
+    monkeypatch.setenv("SNAKE_MODEL_PATH", "does-not-exist.pt")
+    client = TestClient(backend_app.app)
+
+    resp = client.get("/health")
+    assert resp.status_code == 503
+    data = resp.json()
+    assert data["status"] == "degraded"
+    assert data["ready"] is False
+
+
+def test_detect_image_forwards_and_validates_conf_param():
+    model = _install_mock_model([])
+    client = TestClient(backend_app.app)
+
+    ok = client.post("/detect/image?conf=0.75", files={"file": ("snake.jpg", _jpeg_bytes(), "image/jpeg")})
+    assert ok.status_code == 200
+    assert model.call_args.kwargs["conf"] == 0.75
+
+    bad = client.post("/detect/image?conf=1.5", files={"file": ("snake.jpg", _jpeg_bytes(), "image/jpeg")})
+    assert bad.status_code == 422
+
