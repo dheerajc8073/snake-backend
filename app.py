@@ -1,132 +1,137 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image
-import torch
+from __future__ import annotations
+
+import asyncio
+import importlib
 import io
-import cv2
-import numpy as np
-import tempfile
 import os
+import tempfile
 import time
-from ultralytics import YOLO
+from typing import Any
 
-app = FastAPI()
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from PIL import Image, UnidentifiedImageError
 
-# =========================
-# CORS
-# =========================
+DEFAULT_MODEL_PATH = "snake_model.pt"
+CONFIDENCE_THRESHOLD = float(os.getenv("CONFIDENCE_THRESHOLD", "0.40"))
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "25"))
 
+app = FastAPI(title="YOLOv8 Snake Detection API", version="1.0")
+
+
+def _allowed_origins() -> list[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", "*").strip()
+    if not raw or raw == "*":
+        return ["*"]
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+_origins = _allowed_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_origins,
+    allow_credentials=_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# =========================
-# LOAD MODEL
-# =========================
 
-MODEL_PATH = "snake_model.pt"
+def get_model() -> Any:
+    """Return a cached YOLO model instance, loading lazily on first use."""
+    cached = getattr(app.state, "model", None)
+    if cached is not None:
+        return cached
 
-print(f"Loading YOLOv8 model from {MODEL_PATH}...")
+    model_path = os.getenv("SNAKE_MODEL_PATH", DEFAULT_MODEL_PATH)
+    if not os.path.exists(model_path):
+        raise RuntimeError(f"Model file not found: {model_path}")
 
-if not os.path.exists(MODEL_PATH):
-    raise RuntimeError(
-        f"Model file not found: {MODEL_PATH}"
-    )
+    ultralytics = importlib.import_module("ultralytics")
+    loaded = ultralytics.YOLO(model_path)
+    app.state.model = loaded
+    return loaded
 
-model = YOLO(MODEL_PATH)
 
-CONFIDENCE_THRESHOLD = 0.40
+def _gpu_available() -> bool:
+    try:
+        torch = importlib.import_module("torch")
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
 
-print("✅ Snake model loaded successfully!")
 
-# =========================
-# ROOT
-# =========================
+def _max_upload_bytes() -> int:
+    return MAX_UPLOAD_MB * 1024 * 1024
+
 
 @app.get("/")
 def root():
-    return {
-        "message": "YOLOv8 Snake Detection API Running"
-    }
+    return {"message": "YOLOv8 Snake Detection API Running"}
 
-# =========================
-# HEALTH CHECK
-# =========================
 
 @app.get("/health")
 def health():
+    active_model = get_model()
+    names = getattr(active_model, "names", {})
+    classes = list(names.values()) if isinstance(names, dict) else list(names)
     return {
         "status": "ok",
         "ready": True,
-        "classes": list(model.names.values())
+        "classes": classes,
     }
 
-# =========================
-# MODEL INFO
-# =========================
 
 @app.get("/model/info")
 def model_info():
+    active_model = get_model()
+    names = getattr(active_model, "names", {})
+    classes = list(names.values()) if isinstance(names, dict) else list(names)
     return {
         "name": "YOLOv8 Snake Detector",
         "version": "1.0",
-        "classes": list(model.names.values()),
+        "classes": classes,
         "inputSize": 640,
-        "gpu": torch.cuda.is_available()
+        "gpu": _gpu_available(),
     }
 
-# =========================
-# DETECTION FUNCTION
-# =========================
 
-def run_detection(pil_image: Image.Image):
+def _scalar(value: Any) -> float:
+    return float(value.item()) if hasattr(value, "item") else float(value)
 
-    pil_image = pil_image.convert("RGB")
 
-    results = model(
-        pil_image,
-        conf=CONFIDENCE_THRESHOLD,
-        verbose=False
-    )
+def run_detection(pil_image: Image.Image, active_model: Any | None = None) -> dict[str, Any]:
+    """Run YOLO inference on a PIL image and return frontend-compatible detections."""
+    active_model = active_model or get_model()
+    rgb_image = pil_image.convert("RGB")
+    results = active_model(rgb_image, conf=CONFIDENCE_THRESHOLD, verbose=False)
 
     detections = []
-
     snake_detected = False
     best_confidence = 0.0
     best_label = "No Snake"
+    names = getattr(active_model, "names", {})
 
     for result in results:
-
-        boxes = result.boxes
-
+        boxes = getattr(result, "boxes", None)
         if boxes is None:
             continue
-
         for box in boxes:
+            conf = _scalar(box.conf[0])
+            cls_id = int(_scalar(box.cls[0]))
+            label = names.get(cls_id, "snake") if isinstance(names, dict) else "snake"
+            coords = box.xyxy[0]
+            x1, y1, x2, y2 = (_scalar(v) for v in (coords.tolist() if hasattr(coords, "tolist") else coords))
 
-            conf = float(box.conf[0])
-
-            cls_id = int(box.cls[0])
-
-            label = model.names[cls_id]
-
-            x1, y1, x2, y2 = box.xyxy[0].tolist()
-
-            detections.append({
-                "label": label,
-                "confidence": round(conf, 4),
-
-                # FRONTEND COMPATIBLE BOX FORMAT
-                "x": round(x1),
-                "y": round(y1),
-                "width": round(x2 - x1),
-                "height": round(y2 - y1)
-            })
-
+            detections.append(
+                {
+                    "label": label,
+                    "confidence": round(conf, 4),
+                    "x": round(x1),
+                    "y": round(y1),
+                    "width": round(x2 - x1),
+                    "height": round(y2 - y1),
+                }
+            )
             if conf > best_confidence:
                 best_confidence = conf
                 best_label = label
@@ -137,159 +142,86 @@ def run_detection(pil_image: Image.Image):
         "confidence": round(best_confidence, 4),
         "label": best_label,
         "boxes": detections,
-        "timestamp": int(time.time())
+        "timestamp": int(time.time()),
     }
 
-# =========================
-# IMAGE DETECTION
-# =========================
+
+def _decode_image(contents: bytes) -> Image.Image:
+    try:
+        pil_image = Image.open(io.BytesIO(contents))
+        pil_image.load()
+        return pil_image
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Could not read image: {exc}") from exc
+
 
 @app.post("/detect/image")
-async def detect_image(
-    file: UploadFile = File(...)
-):
+async def detect_image(file: UploadFile = File(...)):
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Uploaded file must be an image")
 
-    if (
-        not file.content_type or
-        not file.content_type.startswith("image/")
-    ):
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty")
+    if len(contents) > _max_upload_bytes():
         raise HTTPException(
-            status_code=400,
-            detail="Uploaded file must be an image"
+            status_code=413,
+            detail=f"File exceeds maximum size of {MAX_UPLOAD_MB} MB",
         )
 
+    pil_image = _decode_image(contents)
     try:
+        return await asyncio.to_thread(run_detection, pil_image)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Detection failed: {exc}") from exc
 
-        contents = await file.read()
 
-        pil_image = Image.open(
-            io.BytesIO(contents)
-        )
-
-    except Exception as e:
-
-        raise HTTPException(
-            status_code=400,
-            detail=f"Could not read image: {str(e)}"
-        )
-
+def _process_video_file(tmp_path: str, active_model: Any) -> dict[str, Any]:
+    cv2 = importlib.import_module("cv2")
+    cap = cv2.VideoCapture(tmp_path)
     try:
+        if not cap.isOpened():
+            raise HTTPException(status_code=400, detail="Could not read uploaded video")
 
-        result = run_detection(pil_image)
-
-    except Exception as e:
-
-        raise HTTPException(
-            status_code=500,
-            detail=f"Detection failed: {str(e)}"
-        )
-
-    return result
-
-# =========================
-# VIDEO DETECTION
-# =========================
-
-@app.post("/detect/video")
-async def detect_video(
-    file: UploadFile = File(...)
-):
-
-    if (
-        not file.content_type or
-        not file.content_type.startswith("video/")
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded file must be a video"
-        )
-
-    try:
-
-        contents = await file.read()
-
-        with tempfile.NamedTemporaryFile(
-            delete=False,
-            suffix=".mp4"
-        ) as tmp:
-
-            tmp.write(contents)
-
-            tmp_path = tmp.name
-
-        cap = cv2.VideoCapture(tmp_path)
-
-        total_frames = int(
-            cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        )
-
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         fps = cap.get(cv2.CAP_PROP_FPS)
-
         if fps <= 0:
-            fps = 30
+            fps = 30.0
 
-        sample_count = min(
-            10,
-            max(1, total_frames)
-        )
-
+        sample_count = min(10, max(1, total_frames))
         frame_indices = [
-            int(i * total_frames / sample_count)
-            for i in range(sample_count)
+            int(i * total_frames / sample_count) for i in range(sample_count)
         ]
 
         detections = []
-
         overall_detected = False
-
         best_confidence = 0.0
-
         best_label = "No Snake"
 
         for idx in frame_indices:
-
-            cap.set(
-                cv2.CAP_PROP_POS_FRAMES,
-                idx
-            )
-
+            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
             ret, frame = cap.read()
-
             if not ret:
                 continue
 
-            frame_rgb = cv2.cvtColor(
-                frame,
-                cv2.COLOR_BGR2RGB
+            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            pil_frame = Image.fromarray(frame_rgb)
+            detection = run_detection(pil_frame, active_model=active_model)
+            detections.append(
+                {
+                    "frame": idx,
+                    "time": round(idx / fps, 2),
+                    **detection,
+                }
             )
-
-            pil_frame = Image.fromarray(
-                frame_rgb
-            )
-
-            detection = run_detection(
-                pil_frame
-            )
-
-            detections.append({
-                "frame": idx,
-                "time": round(idx / fps, 2),
-                **detection
-            })
 
             if detection["detected"]:
-
                 overall_detected = True
-
                 if detection["confidence"] > best_confidence:
-
                     best_confidence = detection["confidence"]
-
                     best_label = detection["label"]
-
-        cap.release()
-
-        os.unlink(tmp_path)
 
         return {
             "detected": overall_detected,
@@ -297,27 +229,50 @@ async def detect_video(
             "label": best_label,
             "framesAnalyzed": len(detections),
             "results": detections,
-            "timestamp": int(time.time())
+            "timestamp": int(time.time()),
         }
+    finally:
+        cap.release()
 
-    except Exception as e:
 
+@app.post("/detect/video")
+async def detect_video(file: UploadFile = File(...)):
+    if not file.content_type or not file.content_type.startswith("video/"):
+        raise HTTPException(status_code=400, detail="Uploaded file must be a video")
+
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded video is empty")
+    if len(contents) > _max_upload_bytes():
         raise HTTPException(
-            status_code=500,
-            detail=f"Video detection failed: {str(e)}"
+            status_code=413,
+            detail=f"File exceeds maximum size of {MAX_UPLOAD_MB} MB",
         )
 
-# =========================
-# RUN SERVER
-# =========================
+    suffix = os.path.splitext(file.filename or "video.mp4")[1] or ".mp4"
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(contents)
+            tmp_path = tmp.name
+
+        active_model = get_model()
+        return await asyncio.to_thread(_process_video_file, tmp_path, active_model)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Video detection failed: {exc}") from exc
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
 
 if __name__ == "__main__":
-
     import uvicorn
 
     uvicorn.run(
-        "backend:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=True
+        "app:app",
+        host=os.getenv("HOST", "0.0.0.0"),
+        port=int(os.getenv("PORT", "8000")),
+        reload=os.getenv("RELOAD", "false").lower() == "true",
     )
