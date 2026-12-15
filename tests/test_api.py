@@ -1,0 +1,154 @@
+import io
+import os
+import types
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+import app as backend_app
+
+
+def _jpeg_bytes() -> bytes:
+    img = Image.new("RGB", (64, 64), color=(30, 140, 50))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _install_mock_model(boxes_spec):
+    boxes = [
+        types.SimpleNamespace(conf=[conf], cls=[cls_id], xyxy=[bbox])
+        for conf, cls_id, bbox in boxes_spec
+    ]
+    model = MagicMock(return_value=[types.SimpleNamespace(boxes=boxes)])
+    model.names = {0: "cobra", 1: "viper"}
+    backend_app.app.state.model = model
+    return model
+
+
+def test_root_health_and_model_info():
+    _install_mock_model([])
+    client = TestClient(backend_app.app)
+
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "Snake Detection" in root.json()["message"]
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "ready": True, "classes": ["cobra", "viper"]}
+
+    with patch.object(backend_app, "_gpu_available", return_value=False):
+        info = client.get("/model/info")
+    assert info.status_code == 200
+    assert info.json()["classes"] == ["cobra", "viper"]
+    assert info.json()["gpu"] is False
+
+
+def test_detect_image_returns_best_detection():
+    _install_mock_model([(0.65, 1, [2.0, 4.0, 22.0, 34.0]), (0.91, 0, [5.0, 6.0, 45.0, 56.0])])
+    client = TestClient(backend_app.app)
+
+    resp = client.post("/detect/image", files={"file": ("snake.jpg", _jpeg_bytes(), "image/jpeg")})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["detected"] is True
+    assert data["label"] == "cobra"
+    assert data["confidence"] == 0.91
+    assert len(data["boxes"]) == 2
+    assert data["boxes"][0]["width"] == 20
+
+
+def test_detect_image_rejects_invalid_and_empty_uploads():
+    _install_mock_model([])
+    client = TestClient(backend_app.app)
+
+    bad_type = client.post("/detect/image", files={"file": ("note.txt", b"hello", "text/plain")})
+    assert bad_type.status_code == 400
+
+    empty = client.post("/detect/image", files={"file": ("empty.jpg", b"", "image/jpeg")})
+    assert empty.status_code == 400
+
+    corrupt = client.post("/detect/image", files={"file": ("bad.jpg", b"not-an-image", "image/jpeg")})
+    assert corrupt.status_code == 400
+
+
+def test_detect_video_cleans_up_temp_file_on_error_and_success():
+    _install_mock_model([(0.88, 0, [1.0, 2.0, 11.0, 22.0])])
+    client = TestClient(backend_app.app)
+
+    created_paths = []
+    real_unlink = os.unlink
+
+    def _track_unlink(path):
+        created_paths.append(path)
+        return real_unlink(path)
+
+    class _FakeCap:
+        CAP_PROP_FRAME_COUNT = 7
+        CAP_PROP_FPS = 5
+        CAP_PROP_POS_FRAMES = 1
+        COLOR_BGR2RGB = 4
+
+        def __init__(self, is_open=True):
+            self._open = is_open
+            self.released = False
+
+        def isOpened(self):
+            return self._open
+
+        def get(self, prop):
+            return 2 if prop == self.CAP_PROP_FRAME_COUNT else 20.0
+
+        def set(self, prop, idx):
+            return True
+
+        def read(self):
+            return True, object()
+
+        def release(self):
+            self.released = True
+
+        @staticmethod
+        def cvtColor(frame, code):
+            return frame
+
+    fake_cap = _FakeCap(is_open=True)
+    fake_cv2 = types.SimpleNamespace(
+        CAP_PROP_FRAME_COUNT=7,
+        CAP_PROP_FPS=5,
+        CAP_PROP_POS_FRAMES=1,
+        COLOR_BGR2RGB=4,
+        VideoCapture=lambda _path: fake_cap,
+        cvtColor=lambda frame, _code: frame,
+    )
+
+    with patch.object(backend_app.importlib, "import_module", return_value=fake_cv2), patch.object(
+        backend_app.Image, "fromarray", return_value=Image.new("RGB", (16, 16))
+    ), patch.object(os, "unlink", side_effect=_track_unlink):
+        resp = client.post("/detect/video", files={"file": ("clip.mp4", b"fake-mp4", "video/mp4")})
+    assert resp.status_code == 200
+    assert resp.json()["detected"] is True
+    assert fake_cap.released is True
+    assert len(created_paths) == 1
+    assert not os.path.exists(created_paths[0])
+
+    # Unreadable video returns 400 and still releases/deletes temp file
+    created_paths.clear()
+    bad_cap = _FakeCap(is_open=False)
+    fake_cv2_bad = types.SimpleNamespace(
+        CAP_PROP_FRAME_COUNT=7,
+        CAP_PROP_FPS=5,
+        CAP_PROP_POS_FRAMES=1,
+        COLOR_BGR2RGB=4,
+        VideoCapture=lambda _path: bad_cap,
+    )
+    with patch.object(backend_app.importlib, "import_module", return_value=fake_cv2_bad), patch.object(
+        os, "unlink", side_effect=_track_unlink
+    ):
+        bad_resp = client.post("/detect/video", files={"file": ("bad.mp4", b"corrupt", "video/mp4")})
+    assert bad_resp.status_code == 400
+    assert bad_cap.released is True
+    assert len(created_paths) == 1
+    assert not os.path.exists(created_paths[0])
