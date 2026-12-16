@@ -120,7 +120,10 @@ def health():
 
 @app.get("/model/info")
 def model_info():
-    active_model = get_model()
+    try:
+        active_model = get_model()
+    except RuntimeError as exc:
+        return JSONResponse(status_code=503, content={"status": "degraded", "error": str(exc)})
     names = getattr(active_model, "names", {})
     classes = list(names.values()) if isinstance(names, dict) else list(names)
     return {
@@ -130,6 +133,17 @@ def model_info():
         "inputSize": 640,
         "gpu": _gpu_available(),
     }
+
+
+def _validate_upload(file: UploadFile, *, prefix: str, allowed_exts: set[str], label: str) -> str:
+    media_type = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if not media_type.startswith(prefix):
+        raise HTTPException(status_code=400, detail=f"Uploaded file must be a {label}")
+    default_ext = ".jpg" if label == "image" else ".mp4"
+    suffix = os.path.splitext(file.filename or "")[1].lower()
+    if suffix and suffix not in allowed_exts:
+        raise HTTPException(status_code=400, detail=f"Unsupported {label} extension: {suffix}")
+    return suffix or default_ext
 
 
 def _scalar(value: Any) -> float:
@@ -203,11 +217,7 @@ async def detect_image(
     file: UploadFile = File(...),
     conf: float | None = Query(default=None, ge=0.0, le=1.0),
 ):
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Uploaded file must be an image")
-    suffix = os.path.splitext(file.filename or "")[1].lower()
-    if suffix and suffix not in ALLOWED_IMAGE_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"Unsupported image extension: {suffix}")
+    _validate_upload(file, prefix="image/", allowed_exts=ALLOWED_IMAGE_EXTENSIONS, label="image")
 
     contents = await file.read()
     if not contents:
@@ -293,11 +303,7 @@ async def detect_video(
     file: UploadFile = File(...),
     conf: float | None = Query(default=None, ge=0.0, le=1.0),
 ):
-    if not file.content_type or not file.content_type.startswith("video/"):
-        raise HTTPException(status_code=400, detail="Uploaded file must be a video")
-    suffix = os.path.splitext(file.filename or "video.mp4")[1].lower() or ".mp4"
-    if suffix not in ALLOWED_VIDEO_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"Unsupported video extension: {suffix}")
+    suffix = _validate_upload(file, prefix="video/", allowed_exts=ALLOWED_VIDEO_EXTENSIONS, label="video")
 
     contents = await file.read()
     if not contents:
