@@ -198,3 +198,15 @@ def test_env_parsers_and_extension_validation():
     bad_vid_ext = client.post("/detect/video", files={"file": ("payload.exe", b"data", "video/mp4")})
     assert bad_vid_ext.status_code == 400
 
+    # Content-type parameters (e.g. charset) are accepted, missing model returns 503 on /model/info
+    param_ok = client.post(
+        "/detect/image",
+        files={"file": ("snake.jpg", _jpeg_bytes(), "image/jpeg; charset=utf-8")},
+    )
+    assert param_ok.status_code == 200
+
+    backend_app.app.state.model = None
+    with patch.dict(backend_app.os.environ, {"SNAKE_MODEL_PATH": "missing-model.pt"}):
+        info_missing = client.get("/model/info")
+    assert info_missing.status_code == 503
+
