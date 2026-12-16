@@ -177,3 +177,24 @@ def test_detect_image_forwards_and_validates_conf_param():
     bad = client.post("/detect/image?conf=1.5", files={"file": ("snake.jpg", _jpeg_bytes(), "image/jpeg")})
     assert bad.status_code == 422
 
+
+def test_env_parsers_and_extension_validation():
+    assert backend_app._parse_confidence_threshold("invalid") == 0.40
+    assert backend_app._parse_confidence_threshold("nan") == 0.40
+    assert backend_app._parse_confidence_threshold("0.75") == 0.75
+    assert backend_app._parse_max_upload_mb("-3") == 1
+    assert backend_app._parse_max_upload_mb("invalid") == 25
+
+    _install_mock_model([(0.0, 0, [1.0, 2.0, 10.0, 12.0])])
+    client = TestClient(backend_app.app)
+    zero_conf = client.post("/detect/image?conf=0.0", files={"file": ("snake.jpg", _jpeg_bytes(), "image/jpeg")})
+    assert zero_conf.status_code == 200
+    assert zero_conf.json()["detected"] is True
+    assert zero_conf.json()["label"] == "cobra"
+
+    bad_img_ext = client.post("/detect/image", files={"file": ("payload.exe", _jpeg_bytes(), "image/jpeg")})
+    assert bad_img_ext.status_code == 400
+
+    bad_vid_ext = client.post("/detect/video", files={"file": ("payload.exe", b"data", "video/mp4")})
+    assert bad_vid_ext.status_code == 400
+
