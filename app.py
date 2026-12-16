@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import io
+import math
 import os
 import tempfile
 import time
@@ -14,8 +15,32 @@ from fastapi.responses import JSONResponse
 from PIL import Image, UnidentifiedImageError
 
 DEFAULT_MODEL_PATH = "snake_model.pt"
-CONFIDENCE_THRESHOLD = float(os.getenv("CONFIDENCE_THRESHOLD", "0.40"))
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "25"))
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
+
+
+def _parse_confidence_threshold(raw: str | None) -> float:
+    if raw is None or not raw.strip():
+        return 0.40
+    try:
+        val = float(raw)
+    except ValueError:
+        return 0.40
+    return val if math.isfinite(val) and 0.0 <= val <= 1.0 else 0.40
+
+
+def _parse_max_upload_mb(raw: str | None) -> int:
+    if raw is None or not raw.strip():
+        return 25
+    try:
+        val = int(raw)
+    except ValueError:
+        return 25
+    return max(1, val)
+
+
+CONFIDENCE_THRESHOLD = _parse_confidence_threshold(os.getenv("CONFIDENCE_THRESHOLD"))
+MAX_UPLOAD_MB = _parse_max_upload_mb(os.getenv("MAX_UPLOAD_MB"))
 
 app = FastAPI(title="YOLOv8 Snake Detection API", version="1.0")
 
@@ -124,7 +149,7 @@ def run_detection(
 
     detections = []
     snake_detected = False
-    best_confidence = 0.0
+    best_confidence = -1.0
     best_label = "No Snake"
     names = getattr(active_model, "names", {})
 
@@ -154,9 +179,10 @@ def run_detection(
                 best_label = label
                 snake_detected = True
 
+    reported_confidence = round(max(best_confidence, 0.0), 4)
     return {
         "detected": snake_detected,
-        "confidence": round(best_confidence, 4),
+        "confidence": reported_confidence,
         "label": best_label,
         "boxes": detections,
         "timestamp": int(time.time()),
@@ -179,6 +205,9 @@ async def detect_image(
 ):
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Uploaded file must be an image")
+    suffix = os.path.splitext(file.filename or "")[1].lower()
+    if suffix and suffix not in ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"Unsupported image extension: {suffix}")
 
     contents = await file.read()
     if not contents:
@@ -266,6 +295,9 @@ async def detect_video(
 ):
     if not file.content_type or not file.content_type.startswith("video/"):
         raise HTTPException(status_code=400, detail="Uploaded file must be a video")
+    suffix = os.path.splitext(file.filename or "video.mp4")[1].lower() or ".mp4"
+    if suffix not in ALLOWED_VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"Unsupported video extension: {suffix}")
 
     contents = await file.read()
     if not contents:
@@ -276,7 +308,6 @@ async def detect_video(
             detail=f"File exceeds maximum size of {MAX_UPLOAD_MB} MB",
         )
 
-    suffix = os.path.splitext(file.filename or "video.mp4")[1] or ".mp4"
     tmp_path = ""
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
