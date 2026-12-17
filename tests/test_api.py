@@ -210,3 +210,27 @@ def test_env_parsers_and_extension_validation():
         info_missing = client.get("/model/info")
     assert info_missing.status_code == 503
 
+
+def test_run_detection_skips_non_finite_and_normalizes_inverted_boxes():
+    import pytest
+
+    bad_conf = types.SimpleNamespace(conf=[float("nan")], cls=[0], xyxy=[[1.0, 2.0, 10.0, 12.0]])
+    bad_box = types.SimpleNamespace(conf=[0.9], cls=[0], xyxy=[[1.0, float("inf"), 10.0, 12.0]])
+    inv_box = types.SimpleNamespace(conf=[0.91], cls=[], xyxy=[[40.0, 50.0, 10.0, 20.0]])
+    model = MagicMock(return_value=[types.SimpleNamespace(boxes=[bad_conf, bad_box, inv_box])])
+    model.names = {0: "cobra"}
+
+    res = backend_app.run_detection(Image.new("RGB", (64, 64)), active_model=model, conf_threshold=0.5)
+    assert res["detected"] is True
+    assert len(res["boxes"]) == 1
+    assert res["boxes"][0]["x"] == 10
+    assert res["boxes"][0]["y"] == 20
+    assert res["boxes"][0]["width"] == 30
+    assert res["boxes"][0]["height"] == 30
+
+    with pytest.raises(ValueError, match="conf_threshold"):
+        backend_app.run_detection(Image.new("RGB", (32, 32)), active_model=model, conf_threshold=True)
+    with pytest.raises(ValueError, match="conf_threshold"):
+        backend_app.run_detection(Image.new("RGB", (32, 32)), active_model=model, conf_threshold=float("nan"))
+
+
