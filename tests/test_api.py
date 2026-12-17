@@ -264,4 +264,23 @@ def test_health_and_video_handle_none_names_and_non_finite_fps():
     assert res["detected"] is False
 
 
+def test_detect_uploads_enforce_bounded_max_bytes():
+    _install_mock_model([])
+    client = TestClient(backend_app.app)
+
+    with patch.object(backend_app, "_max_upload_bytes", return_value=4):
+        too_big_img = client.post(
+            "/detect/image",
+            files={"file": ("big.jpg", b"0123456789", "image/jpeg")},
+        )
+        assert too_big_img.status_code == 413
+
+        too_big_vid = client.post(
+            "/detect/video",
+            files={"file": ("big.mp4", b"0123456789", "video/mp4")},
+        )
+        assert too_big_vid.status_code == 413
+
+
+
 

@@ -235,21 +235,34 @@ def _decode_image(contents: bytes) -> Image.Image:
         raise HTTPException(status_code=400, detail=f"Could not read image: {exc}") from exc
 
 
+async def _read_bounded_upload(file: UploadFile, *, label: str) -> bytes:
+    max_bytes = _max_upload_bytes()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(min(1024 * 1024, max_bytes - total + 1))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds maximum size of {MAX_UPLOAD_MB} MB",
+            )
+        chunks.append(chunk)
+    contents = b"".join(chunks)
+    if not contents:
+        raise HTTPException(status_code=400, detail=f"Uploaded {label} is empty")
+    return contents
+
+
 @app.post("/detect/image")
 async def detect_image(
     file: UploadFile = File(...),
     conf: float | None = Query(default=None, ge=0.0, le=1.0),
 ):
     _validate_upload(file, prefix="image/", allowed_exts=ALLOWED_IMAGE_EXTENSIONS, label="image")
-
-    contents = await file.read()
-    if not contents:
-        raise HTTPException(status_code=400, detail="Uploaded image is empty")
-    if len(contents) > _max_upload_bytes():
-        raise HTTPException(
-            status_code=413,
-            detail=f"File exceeds maximum size of {MAX_UPLOAD_MB} MB",
-        )
+    contents = await _read_bounded_upload(file, label="image")
 
     pil_image = _decode_image(contents)
     try:
@@ -330,15 +343,7 @@ async def detect_video(
     conf: float | None = Query(default=None, ge=0.0, le=1.0),
 ):
     suffix = _validate_upload(file, prefix="video/", allowed_exts=ALLOWED_VIDEO_EXTENSIONS, label="video")
-
-    contents = await file.read()
-    if not contents:
-        raise HTTPException(status_code=400, detail="Uploaded video is empty")
-    if len(contents) > _max_upload_bytes():
-        raise HTTPException(
-            status_code=413,
-            detail=f"File exceeds maximum size of {MAX_UPLOAD_MB} MB",
-        )
+    contents = await _read_bounded_upload(file, label="video")
 
     tmp_path = ""
     try:
