@@ -95,6 +95,15 @@ def root():
     return {"message": "YOLOv8 Snake Detection API Running"}
 
 
+def _extract_classes(active_model: Any) -> list[Any]:
+    names = getattr(active_model, "names", None)
+    if isinstance(names, dict):
+        return list(names.values())
+    if isinstance(names, (list, tuple, set)):
+        return list(names)
+    return []
+
+
 @app.get("/health")
 def health():
     try:
@@ -109,12 +118,10 @@ def health():
                 "error": str(exc),
             },
         )
-    names = getattr(active_model, "names", {})
-    classes = list(names.values()) if isinstance(names, dict) else list(names)
     return {
         "status": "ok",
         "ready": True,
-        "classes": classes,
+        "classes": _extract_classes(active_model),
     }
 
 
@@ -124,12 +131,10 @@ def model_info():
         active_model = get_model()
     except RuntimeError as exc:
         return JSONResponse(status_code=503, content={"status": "degraded", "error": str(exc)})
-    names = getattr(active_model, "names", {})
-    classes = list(names.values()) if isinstance(names, dict) else list(names)
     return {
         "name": "YOLOv8 Snake Detector",
         "version": "1.0",
-        "classes": classes,
+        "classes": _extract_classes(active_model),
         "inputSize": 640,
         "gpu": _gpu_available(),
     }
@@ -266,9 +271,10 @@ def _process_video_file(
         if not cap.isOpened():
             raise HTTPException(status_code=400, detail="Could not read uploaded video")
 
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        raw_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        total_frames = int(raw_frames) if math.isfinite(raw_frames) and raw_frames > 0 else 0
         fps = cap.get(cv2.CAP_PROP_FPS)
-        if fps <= 0:
+        if not math.isfinite(fps) or fps <= 0:
             fps = 30.0
 
         sample_count = min(10, max(1, total_frames))
