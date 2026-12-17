@@ -158,6 +158,8 @@ def run_detection(
     """Run YOLO inference on a PIL image and return frontend-compatible detections."""
     active_model = active_model or get_model()
     effective_conf = CONFIDENCE_THRESHOLD if conf_threshold is None else conf_threshold
+    if isinstance(effective_conf, bool) or not math.isfinite(effective_conf) or not (0.0 <= effective_conf <= 1.0):
+        raise ValueError(f"conf_threshold must be between 0.0 and 1.0, got {effective_conf}")
     rgb_image = pil_image.convert("RGB")
     results = active_model(rgb_image, conf=effective_conf, verbose=False)
 
@@ -167,25 +169,41 @@ def run_detection(
     best_label = "No Snake"
     names = getattr(active_model, "names", {})
 
-    for result in results:
+    for result in results or []:
         boxes = getattr(result, "boxes", None)
         if boxes is None:
             continue
         for box in boxes:
-            conf = _scalar(box.conf[0])
-            cls_id = int(_scalar(box.cls[0]))
+            conf_attr = getattr(box, "conf", None)
+            xyxy_attr = getattr(box, "xyxy", None)
+            if conf_attr is None or xyxy_attr is None or len(conf_attr) == 0 or len(xyxy_attr) == 0:
+                continue
+            conf = _scalar(conf_attr[0])
+            if not math.isfinite(conf) or conf < effective_conf:
+                continue
+            coords = xyxy_attr[0]
+            raw_vals = coords.tolist() if hasattr(coords, "tolist") else coords
+            if len(raw_vals) < 4:
+                continue
+            scalar_vals = [_scalar(v) for v in raw_vals[:4]]
+            if not all(math.isfinite(v) for v in scalar_vals):
+                continue
+            x1, y1, x2, y2 = scalar_vals
+            x_min, x_max = sorted((x1, x2))
+            y_min, y_max = sorted((y1, y2))
+
+            cls_attr = getattr(box, "cls", None)
+            cls_id = int(_scalar(cls_attr[0])) if cls_attr is not None and len(cls_attr) > 0 else 0
             label = names.get(cls_id, "snake") if isinstance(names, dict) else "snake"
-            coords = box.xyxy[0]
-            x1, y1, x2, y2 = (_scalar(v) for v in (coords.tolist() if hasattr(coords, "tolist") else coords))
 
             detections.append(
                 {
                     "label": label,
                     "confidence": round(conf, 4),
-                    "x": round(x1),
-                    "y": round(y1),
-                    "width": round(x2 - x1),
-                    "height": round(y2 - y1),
+                    "x": round(x_min),
+                    "y": round(y_min),
+                    "width": round(x_max - x_min),
+                    "height": round(y_max - y_min),
                 }
             )
             if conf > best_confidence:
@@ -233,6 +251,8 @@ async def detect_image(
         return await asyncio.to_thread(run_detection, pil_image, conf_threshold=conf)
     except HTTPException:
         raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Detection failed: {exc}") from exc
 
