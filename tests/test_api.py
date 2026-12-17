@@ -234,3 +234,34 @@ def test_run_detection_skips_non_finite_and_normalizes_inverted_boxes():
         backend_app.run_detection(Image.new("RGB", (32, 32)), active_model=model, conf_threshold=float("nan"))
 
 
+def test_health_and_video_handle_none_names_and_non_finite_fps():
+    model = MagicMock(return_value=[])
+    model.names = None
+    backend_app.app.state.model = model
+    client = TestClient(backend_app.app)
+
+    assert client.get("/health").json()["classes"] == []
+    with patch.object(backend_app, "_gpu_available", return_value=False):
+        assert client.get("/model/info").json()["classes"] == []
+
+    fake_cap = types.SimpleNamespace(
+        isOpened=lambda: True,
+        get=lambda prop: float("nan") if prop in (5, 7) else 0,
+        set=lambda _prop, _idx: True,
+        read=lambda: (False, None),
+        release=lambda: None,
+    )
+    fake_cv2 = types.SimpleNamespace(
+        CAP_PROP_FRAME_COUNT=7,
+        CAP_PROP_FPS=5,
+        CAP_PROP_POS_FRAMES=1,
+        COLOR_BGR2RGB=4,
+        VideoCapture=lambda _path: fake_cap,
+    )
+    with patch.object(backend_app.importlib, "import_module", return_value=fake_cv2):
+        res = backend_app._process_video_file("dummy.mp4", model)
+    assert res["framesAnalyzed"] == 0
+    assert res["detected"] is False
+
+
+
