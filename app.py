@@ -104,6 +104,14 @@ def _extract_classes(active_model: Any) -> list[Any]:
     return []
 
 
+def _resolve_class_label(names: Any, cls_id: int) -> str:
+    if isinstance(names, dict):
+        return str(names.get(cls_id, "snake"))
+    if isinstance(names, (list, tuple)) and 0 <= cls_id < len(names):
+        return str(names[cls_id])
+    return "snake"
+
+
 @app.get("/health")
 def health():
     try:
@@ -199,7 +207,7 @@ def run_detection(
 
             cls_attr = getattr(box, "cls", None)
             cls_id = int(_scalar(cls_attr[0])) if cls_attr is not None and len(cls_attr) > 0 else 0
-            label = names.get(cls_id, "snake") if isinstance(names, dict) else "snake"
+            label = _resolve_class_label(names, cls_id)
 
             detections.append(
                 {
