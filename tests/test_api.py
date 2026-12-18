@@ -282,5 +282,22 @@ def test_detect_uploads_enforce_bounded_max_bytes():
         assert too_big_vid.status_code == 413
 
 
+def test_run_detection_resolves_sequence_model_names():
+    boxes = [types.SimpleNamespace(conf=[0.91], cls=[1], xyxy=[[5.0, 6.0, 45.0, 56.0]])]
+    model = MagicMock(return_value=[types.SimpleNamespace(boxes=boxes)])
+    model.names = ["cobra", "viper"]
+
+    res = backend_app.run_detection(Image.new("RGB", (64, 64)), active_model=model, conf_threshold=0.5)
+    assert res["detected"] is True
+    assert res["label"] == "viper"
+    assert res["boxes"][0]["label"] == "viper"
+
+    out_of_range = [types.SimpleNamespace(conf=[0.8], cls=[9], xyxy=[[1.0, 2.0, 10.0, 12.0]])]
+    model_oob = MagicMock(return_value=[types.SimpleNamespace(boxes=out_of_range)])
+    model_oob.names = ("cobra",)
+    res_oob = backend_app.run_detection(Image.new("RGB", (64, 64)), active_model=model_oob, conf_threshold=0.5)
+    assert res_oob["label"] == "snake"
+
+
 
 
