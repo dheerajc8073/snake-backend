@@ -299,5 +299,40 @@ def test_run_detection_resolves_sequence_model_names():
     assert res_oob["label"] == "snake"
 
 
+def test_process_video_skips_none_frames_and_rejects_nan_conf():
+    model = _install_mock_model([])
+    fake_cap = types.SimpleNamespace(
+        isOpened=lambda: True,
+        get=lambda prop: 2 if prop == 7 else 24.0,
+        set=lambda _prop, _idx: True,
+        read=lambda: (True, None),
+        release=lambda: None,
+    )
+    fake_cv2 = types.SimpleNamespace(
+        CAP_PROP_FRAME_COUNT=7,
+        CAP_PROP_FPS=5,
+        CAP_PROP_POS_FRAMES=1,
+        COLOR_BGR2RGB=4,
+        VideoCapture=lambda _path: fake_cap,
+    )
+    with patch.object(backend_app.importlib, "import_module", return_value=fake_cv2):
+        res = backend_app._process_video_file("dummy.mp4", model)
+    assert res["framesAnalyzed"] == 0
+    assert res["detected"] is False
+
+    client = TestClient(backend_app.app)
+    with patch.object(backend_app.importlib, "import_module", return_value=fake_cv2):
+        nan_resp = client.post("/detect/video?conf=nan", files={"file": ("clip.mp4", b"data", "video/mp4")})
+    assert nan_resp.status_code == 422
+
+    # Direct ValueError from run_detection inside detect_video translates to HTTP 400
+    with patch.object(backend_app, "_process_video_file", side_effect=ValueError("invalid conf")), patch.object(
+        os, "unlink"
+    ):
+        err_resp = client.post("/detect/video", files={"file": ("clip.mp4", b"data", "video/mp4")})
+    assert err_resp.status_code == 400
+
+
+
 
 
