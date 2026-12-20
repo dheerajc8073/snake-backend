@@ -311,7 +311,7 @@ def _process_video_file(
         for idx in frame_indices:
             cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
             ret, frame = cap.read()
-            if not ret:
+            if not ret or frame is None:
                 continue
 
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -363,6 +363,8 @@ async def detect_video(
         return await asyncio.to_thread(_process_video_file, tmp_path, active_model, conf)
     except HTTPException:
         raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Video detection failed: {exc}") from exc
     finally:
