@@ -150,10 +150,11 @@ def model_info():
 
 def _validate_upload(file: UploadFile, *, prefix: str, allowed_exts: set[str], label: str) -> str:
     media_type = (file.content_type or "").split(";", 1)[0].strip().lower()
-    if not media_type.startswith(prefix):
+    if not media_type.startswith(prefix) or len(media_type) <= len(prefix):
         raise HTTPException(status_code=400, detail=f"Uploaded file must be a {label}")
     default_ext = ".jpg" if label == "image" else ".mp4"
-    suffix = os.path.splitext(file.filename or "")[1].lower()
+    filename = (file.filename or "").strip()
+    suffix = os.path.splitext(filename)[1].lower()
     if suffix and suffix not in allowed_exts:
         raise HTTPException(status_code=400, detail=f"Unsupported {label} extension: {suffix}")
     return suffix or default_ext
@@ -206,7 +207,11 @@ def run_detection(
             y_min, y_max = sorted((y1, y2))
 
             cls_attr = getattr(box, "cls", None)
-            cls_id = int(_scalar(cls_attr[0])) if cls_attr is not None and len(cls_attr) > 0 else 0
+            cls_id = 0
+            if cls_attr is not None and len(cls_attr) > 0:
+                raw_cls = _scalar(cls_attr[0])
+                if math.isfinite(raw_cls):
+                    cls_id = int(raw_cls)
             label = _resolve_class_label(names, cls_id)
 
             detections.append(
@@ -239,7 +244,7 @@ def _decode_image(contents: bytes) -> Image.Image:
         pil_image = Image.open(io.BytesIO(contents))
         pil_image.load()
         return pil_image
-    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"Could not read image: {exc}") from exc
 
 
