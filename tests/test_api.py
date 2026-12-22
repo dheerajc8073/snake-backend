@@ -356,6 +356,36 @@ def test_run_detection_and_upload_guard_nonfinite_cls_and_empty_subtype():
     assert bomb.status_code == 400
 
 
+def test_resolve_string_class_keys_and_skip_empty_video_ndarray():
+    boxes = [types.SimpleNamespace(conf=[0.82], cls=[1], xyxy=[[1.0, 2.0, 20.0, 25.0]])]
+    model = MagicMock(return_value=[types.SimpleNamespace(boxes=boxes)])
+    model.names = {"0": "cobra", "1": "krait"}
+
+    res = backend_app.run_detection(Image.new("RGB", (64, 64)), active_model=model, conf_threshold=0.5)
+    assert res["detected"] is True
+    assert res["label"] == "krait"
+
+    empty_frame = types.SimpleNamespace(size=0)
+    fake_cap = types.SimpleNamespace(
+        isOpened=lambda: True,
+        get=lambda prop: 2 if prop == 7 else 24.0,
+        set=lambda _prop, _idx: True,
+        read=lambda: (True, empty_frame),
+        release=lambda: None,
+    )
+    fake_cv2 = types.SimpleNamespace(
+        CAP_PROP_FRAME_COUNT=7,
+        CAP_PROP_FPS=5,
+        CAP_PROP_POS_FRAMES=1,
+        COLOR_BGR2RGB=4,
+        VideoCapture=lambda _path: fake_cap,
+    )
+    with patch.object(backend_app.importlib, "import_module", return_value=fake_cv2):
+        vid_res = backend_app._process_video_file("empty_frames.mp4", model)
+    assert vid_res["framesAnalyzed"] == 0
+    assert vid_res["detected"] is False
+
+
 
 
 
