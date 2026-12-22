@@ -106,7 +106,12 @@ def _extract_classes(active_model: Any) -> list[Any]:
 
 def _resolve_class_label(names: Any, cls_id: int) -> str:
     if isinstance(names, dict):
-        return str(names.get(cls_id, "snake"))
+        if cls_id in names:
+            return str(names[cls_id])
+        str_key = str(cls_id)
+        if str_key in names:
+            return str(names[str_key])
+        return "snake"
     if isinstance(names, (list, tuple)) and 0 <= cls_id < len(names):
         return str(names[cls_id])
     return "snake"
@@ -316,7 +321,7 @@ def _process_video_file(
         for idx in frame_indices:
             cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
             ret, frame = cap.read()
-            if not ret or frame is None:
+            if not ret or frame is None or getattr(frame, "size", 1) == 0:
                 continue
 
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
