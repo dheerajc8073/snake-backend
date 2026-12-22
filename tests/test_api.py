@@ -333,6 +333,29 @@ def test_process_video_skips_none_frames_and_rejects_nan_conf():
     assert err_resp.status_code == 400
 
 
+def test_run_detection_and_upload_guard_nonfinite_cls_and_empty_subtype():
+    boxes = [types.SimpleNamespace(conf=[0.85], cls=[float("nan")], xyxy=[[1.0, 2.0, 20.0, 25.0]])]
+    model = MagicMock(return_value=[types.SimpleNamespace(boxes=boxes)])
+    model.names = {0: "cobra"}
+
+    res = backend_app.run_detection(Image.new("RGB", (64, 64)), active_model=model, conf_threshold=0.5)
+    assert res["detected"] is True
+    assert res["label"] == "cobra"
+
+    backend_app.app.state.model = model
+    client = TestClient(backend_app.app)
+
+    empty_subtype = client.post("/detect/image", files={"file": ("snake.jpg", _jpeg_bytes(), "image/")})
+    assert empty_subtype.status_code == 400
+
+    padded_name = client.post("/detect/image", files={"file": ("  snake.JPG  ", _jpeg_bytes(), "image/jpeg")})
+    assert padded_name.status_code == 200
+
+    with patch.object(backend_app.Image, "open", side_effect=Image.DecompressionBombError("too many pixels")):
+        bomb = client.post("/detect/image", files={"file": ("bomb.jpg", _jpeg_bytes(), "image/jpeg")})
+    assert bomb.status_code == 400
+
+
 
 
 
