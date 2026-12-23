@@ -386,6 +386,26 @@ def test_resolve_string_class_keys_and_skip_empty_video_ndarray():
     assert vid_res["detected"] is False
 
 
+def test_get_model_rejects_directory_and_run_detection_guards_bad_types(tmp_path):
+    import pytest
+
+    backend_app.app.state.model = None
+    with patch.dict(backend_app.os.environ, {"SNAKE_MODEL_PATH": str(tmp_path)}):
+        with pytest.raises(RuntimeError, match="Model file not found"):
+            backend_app.get_model()
+
+    bad_xyxy = types.SimpleNamespace(conf=[0.9], cls=[0], xyxy=[None])
+    model = MagicMock(return_value=[types.SimpleNamespace(boxes=[bad_xyxy])])
+    model.names = {0: "cobra"}
+
+    res = backend_app.run_detection(Image.new("RGB", (32, 32)), active_model=model, conf_threshold=0.5)
+    assert res["detected"] is False
+    assert res["boxes"] == []
+
+    with pytest.raises(ValueError, match="conf_threshold"):
+        backend_app.run_detection(Image.new("RGB", (32, 32)), active_model=model, conf_threshold="0.5")  # type: ignore[arg-type]
+
+
 
 
 
