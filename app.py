@@ -69,7 +69,7 @@ def get_model() -> Any:
         return cached
 
     model_path = os.getenv("SNAKE_MODEL_PATH", DEFAULT_MODEL_PATH)
-    if not os.path.exists(model_path):
+    if not os.path.isfile(model_path):
         raise RuntimeError(f"Model file not found: {model_path}")
 
     ultralytics = importlib.import_module("ultralytics")
@@ -177,7 +177,12 @@ def run_detection(
     """Run YOLO inference on a PIL image and return frontend-compatible detections."""
     active_model = active_model or get_model()
     effective_conf = CONFIDENCE_THRESHOLD if conf_threshold is None else conf_threshold
-    if isinstance(effective_conf, bool) or not math.isfinite(effective_conf) or not (0.0 <= effective_conf <= 1.0):
+    if (
+        isinstance(effective_conf, bool)
+        or not isinstance(effective_conf, (int, float))
+        or not math.isfinite(effective_conf)
+        or not (0.0 <= effective_conf <= 1.0)
+    ):
         raise ValueError(f"conf_threshold must be between 0.0 and 1.0, got {effective_conf}")
     rgb_image = pil_image.convert("RGB")
     results = active_model(rgb_image, conf=effective_conf, verbose=False)
@@ -202,7 +207,7 @@ def run_detection(
                 continue
             coords = xyxy_attr[0]
             raw_vals = coords.tolist() if hasattr(coords, "tolist") else coords
-            if len(raw_vals) < 4:
+            if not isinstance(raw_vals, (list, tuple)) or len(raw_vals) < 4:
                 continue
             scalar_vals = [_scalar(v) for v in raw_vals[:4]]
             if not all(math.isfinite(v) for v in scalar_vals):
