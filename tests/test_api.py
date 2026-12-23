@@ -406,6 +406,21 @@ def test_get_model_rejects_directory_and_run_detection_guards_bad_types(tmp_path
         backend_app.run_detection(Image.new("RGB", (32, 32)), active_model=model, conf_threshold="0.5")  # type: ignore[arg-type]
 
 
+def test_detect_endpoints_return_503_when_model_missing_and_origins_fallback(monkeypatch):
+    monkeypatch.setenv("ALLOWED_ORIGINS", " , , ")
+    assert backend_app._allowed_origins() == ["*"]
+
+    backend_app.app.state.model = None
+    monkeypatch.setenv("SNAKE_MODEL_PATH", "does-not-exist.pt")
+    client = TestClient(backend_app.app)
+
+    img_resp = client.post("/detect/image", files={"file": ("snake.jpg", _jpeg_bytes(), "image/jpeg")})
+    assert img_resp.status_code == 503
+
+    vid_resp = client.post("/detect/video", files={"file": ("clip.mp4", b"fake-mp4", "video/mp4")})
+    assert vid_resp.status_code == 503
+
+
 
 
 

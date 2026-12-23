@@ -49,7 +49,8 @@ def _allowed_origins() -> list[str]:
     raw = os.getenv("ALLOWED_ORIGINS", "*").strip()
     if not raw or raw == "*":
         return ["*"]
-    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins or ["*"]
 
 
 _origins = _allowed_origins()
@@ -292,6 +293,8 @@ async def detect_image(
         return await asyncio.to_thread(run_detection, pil_image, conf_threshold=conf)
     except HTTPException:
         raise
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -378,6 +381,8 @@ async def detect_video(
         return await asyncio.to_thread(_process_video_file, tmp_path, active_model, conf)
     except HTTPException:
         raise
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
