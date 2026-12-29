@@ -390,9 +390,11 @@ def test_get_model_rejects_directory_and_run_detection_guards_bad_types(tmp_path
     import pytest
 
     backend_app.app.state.model = None
-    with patch.dict(backend_app.os.environ, {"SNAKE_MODEL_PATH": str(tmp_path)}):
-        with pytest.raises(RuntimeError, match="Model file not found"):
-            backend_app.get_model()
+    with (
+        patch.dict(backend_app.os.environ, {"SNAKE_MODEL_PATH": str(tmp_path)}),
+        pytest.raises(RuntimeError, match="Model file not found"),
+    ):
+        backend_app.get_model()
 
     bad_xyxy = types.SimpleNamespace(conf=[0.9], cls=[0], xyxy=[None])
     model = MagicMock(return_value=[types.SimpleNamespace(boxes=[bad_xyxy])])
@@ -419,6 +421,12 @@ def test_detect_endpoints_return_503_when_model_missing_and_origins_fallback(mon
 
     vid_resp = client.post("/detect/video", files={"file": ("clip.mp4", b"fake-mp4", "video/mp4")})
     assert vid_resp.status_code == 503
+
+    nan_img = client.post("/detect/image?conf=nan", files={"file": ("snake.jpg", _jpeg_bytes(), "image/jpeg")})
+    assert nan_img.status_code in (400, 422)
+
+    nan_vid = client.post("/detect/video?conf=nan", files={"file": ("clip.mp4", b"fake-mp4", "video/mp4")})
+    assert nan_vid.status_code in (400, 422)
 
 
 
