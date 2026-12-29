@@ -7,7 +7,7 @@ import math
 import os
 import tempfile
 import time
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -83,7 +83,7 @@ def _gpu_available() -> bool:
     try:
         torch = importlib.import_module("torch")
         return bool(torch.cuda.is_available())
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, OSError):
         return False
 
 
@@ -282,9 +282,11 @@ async def _read_bounded_upload(file: UploadFile, *, label: str) -> bytes:
 
 @app.post("/detect/image")
 async def detect_image(
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, File(...)],
     conf: float | None = Query(default=None, ge=0.0, le=1.0),
 ):
+    if conf is not None and not math.isfinite(conf):
+        raise HTTPException(status_code=400, detail="conf must be a finite number between 0.0 and 1.0")
     _validate_upload(file, prefix="image/", allowed_exts=ALLOWED_IMAGE_EXTENSIONS, label="image")
     contents = await _read_bounded_upload(file, label="image")
 
@@ -365,9 +367,11 @@ def _process_video_file(
 
 @app.post("/detect/video")
 async def detect_video(
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, File(...)],
     conf: float | None = Query(default=None, ge=0.0, le=1.0),
 ):
+    if conf is not None and not math.isfinite(conf):
+        raise HTTPException(status_code=400, detail="conf must be a finite number between 0.0 and 1.0")
     suffix = _validate_upload(file, prefix="video/", allowed_exts=ALLOWED_VIDEO_EXTENSIONS, label="video")
     contents = await _read_bounded_upload(file, label="video")
 
