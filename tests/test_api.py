@@ -429,6 +429,18 @@ def test_detect_endpoints_return_503_when_model_missing_and_origins_fallback(mon
     assert nan_vid.status_code in (400, 422)
 
 
+def test_env_config_parsers_clamp_and_fallback():
+    assert backend_app._parse_confidence_threshold(None) == 0.40
+    assert backend_app._parse_confidence_threshold("nan") == 0.40
+    assert backend_app._parse_confidence_threshold("1.5") == 0.40
+    assert backend_app._parse_confidence_threshold("0.75") == 0.75
+
+    assert backend_app._parse_max_upload_mb(None) == 25
+    assert backend_app._parse_max_upload_mb("abc") == 25
+    assert backend_app._parse_max_upload_mb("0") == 1
+    assert backend_app._parse_max_upload_mb("40") == 40
+
+
 
 
 

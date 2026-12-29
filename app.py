@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import io
 import math
@@ -393,7 +394,8 @@ async def detect_video(
         raise HTTPException(status_code=500, detail=f"Video detection failed: {exc}") from exc
     finally:
         if tmp_path and os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
 
 
 if __name__ == "__main__":
